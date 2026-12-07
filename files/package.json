@@ -1,0 +1,9 @@
+{
+  "name": "private-chat",
+  "version": "1.0.0",
+  "description": "Private two-person text chat with 48h auto-delete",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "ws": "^8.18.0" }
+}
