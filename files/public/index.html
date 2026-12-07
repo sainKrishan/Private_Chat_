@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<title>Private</title>
+<style>
+:root{--bg:#f6f5f2;--card:#fff;--ink:#1c1b19;--mute:#76736c;--me:#1d6f5a;--meink:#fff;--them:#e9e7e1;--line:#dcd9d1}
+@media(prefers-color-scheme:dark){:root{--bg:#141413;--card:#1e1e1c;--ink:#ecebe6;--mute:#9a978e;--me:#2f8f77;--meink:#fff;--them:#2a2a27;--line:#33332f}}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+.hidden{display:none!important}
+#login{height:100%;display:flex;align-items:center;justify-content:center;padding:20px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px;width:100%;max-width:340px;text-align:center}
+.box h1{font-size:20px;margin:0 0 4px}.box p{color:var(--mute);margin:0 0 18px;font-size:14px}
+input,button{font:inherit}
+#pw{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);text-align:center;letter-spacing:.4em;font-size:20px}
+button{border:0;border-radius:10px;background:var(--me);color:var(--meink);padding:12px 18px;cursor:pointer}
+#go{width:100%;margin-top:12px}
+#err{color:#c0392b;font-size:14px;min-height:20px;margin-top:10px}
+#app{height:100%;display:flex;flex-direction:column;max-width:720px;margin:0 auto;background:var(--card);border-inline:1px solid var(--line)}
+header{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}
+header b{font-size:16px}header small{color:var(--mute)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#aaa;margin-right:6px}.dot.on{background:#2ecc71}
+#log{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:6px}
+.note{text-align:center;color:var(--mute);font-size:12px;margin:6px 0}
+.m{max-width:80%;padding:8px 12px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere}
+.m.me{align-self:flex-end;background:var(--me);color:var(--meink);border-bottom-right-radius:4px}
+.m.them{align-self:flex-start;background:var(--them);border-bottom-left-radius:4px}
+.m time{display:block;font-size:11px;opacity:.65;margin-top:2px}
+form{display:flex;gap:8px;padding:10px;border-top:1px solid var(--line)}
+#txt{flex:1;resize:none;max-height:120px;padding:10px 12px;border-radius:18px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+</style></head><body>
+<div id="login"><div class="box">
+  <h1>Private chat</h1><p>Enter the password to continue</p>
+  <input id="pw" type="password" inputmode="numeric" autocomplete="off" maxlength="32" aria-label="Password">
+  <button id="go">Enter</button><div id="err" role="alert"></div>
+</div></div>
+<div id="app" class="hidden">
+  <header><b>Private chat</b><small><span class="dot" id="dot"></span><span id="st">connecting…</span></small></header>
+  <div id="log"></div>
+  <form id="f"><textarea id="txt" rows="1" maxlength="2000" placeholder="Message (text only)"></textarea><button>Send</button></form>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let token=null,me=0,ws=null,TTL=172800000,msgs=[],retry=0,authed=false;
+try{token=localStorage.getItem('pc_token')}catch(e){}
+const fmt=ts=>new Date(ts).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
+
+async function login(pw){
+  $('err').textContent='';
+  try{
+    const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pw,token})});
+    const d=await r.json();
+    if(!r.ok){ if(token&&r.status!==429){token=null;try{localStorage.removeItem('pc_token')}catch(e){}} $('err').textContent=d.error||'Error'; return false; }
+    token=d.token; try{localStorage.setItem('pc_token',token)}catch(e){}
+    show(); connect(); return true;
+  }catch(e){ $('err').textContent='Network error'; return false; }
+}
+function show(){ $('login').classList.add('hidden'); $('app').classList.remove('hidden'); }
+
+function connect(){
+  const p=location.protocol==='https:'?'wss':'ws';
+  ws=new WebSocket(p+'://'+location.host+'/ws');
+  ws.onopen=()=>{ws.send(JSON.stringify({type:'auth',token}));};
+  ws.onmessage=e=>{
+    const m=JSON.parse(e.data);
+    if(m.type==='ready'){authed=true;retry=0;me=m.me;TTL=m.ttl;msgs=m.messages;render();$('st').textContent='connected';}
+    else if(m.type==='msg'){msgs.push(m.msg);render();}
+    else if(m.type==='purge'){prune();render();}
+    else if(m.type==='presence'){const other=m.online.some(s=>s!==me);$('dot').classList.toggle('on',other);$('st').textContent=other?'other person is here':'waiting for the other person';}
+    else if(m.type==='denied'){ try{localStorage.removeItem('pc_token')}catch(e){} location.reload(); }
+  };
+  ws.onclose=()=>{ if(!authed&&!token)return; $('st').textContent='reconnecting…';$('dot').classList.remove('on'); setTimeout(connect,Math.min(1000*2**retry++,15000)); };
+}
+function prune(){const c=Date.now()-TTL;msgs=msgs.filter(m=>m.ts>c);}
+function render(){
+  prune();const log=$('log');const stick=log.scrollTop+log.clientHeight>=log.scrollHeight-60;
+  log.replaceChildren();
+  const n=document.createElement('div');n.className='note';n.textContent='Messages are permanently deleted 48 hours after they are sent.';log.appendChild(n);
+  for(const m of msgs){
+    const d=document.createElement('div');d.className='m '+(m.from===me?'me':'them');
+    d.appendChild(document.createTextNode(m.text));
+    const t=document.createElement('time');t.textContent=fmt(m.ts);d.appendChild(t);log.appendChild(d);
+  }
+  if(stick||msgs.length<2)log.scrollTop=log.scrollHeight;
+}
+setInterval(()=>{if(authed){prune();render();}},60000);
+
+$('go').onclick=()=>login($('pw').value);
+$('pw').addEventListener('keydown',e=>{if(e.key==='Enter')login($('pw').value)});
+$('f').onsubmit=e=>{e.preventDefault();const t=$('txt').value.trim();if(!t||!ws||ws.readyState!==1)return;ws.send(JSON.stringify({type:'send',text:t}));$('txt').value='';};
+$('txt').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!/Mobi|Android/i.test(navigator.userAgent)){e.preventDefault();$('f').requestSubmit();}});
+if(token){ login(''); }  // returning device skips the password
+</script></body></html>
