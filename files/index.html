@@ -14,6 +14,7 @@ body{background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-syste
 .box{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px;width:100%;max-width:340px;text-align:center}
 .box h1{font-size:20px;margin:0 0 4px}.box p{color:var(--mute);margin:0 0 18px;font-size:14px}
 input,button{font:inherit}
+#nm{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);text-align:center;font-size:16px;margin-bottom:10px}
 #pw{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);text-align:center;letter-spacing:.4em;font-size:20px}
 button{border:0;border-radius:10px;background:var(--me);color:var(--meink);padding:12px 18px;cursor:pointer}
 #go{width:100%;margin-top:12px}
@@ -32,7 +33,8 @@ form{display:flex;gap:8px;padding:10px;border-top:1px solid var(--line)}
 #txt{flex:1;resize:none;max-height:120px;padding:10px 12px;border-radius:18px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
 </style></head><body>
 <div id="login"><div class="box">
-  <h1>Private chat</h1><p>Enter the password to continue</p>
+  <h1>Private chat</h1><p>Enter your name and the password</p>
+  <input id="nm" type="text" maxlength="20" autocomplete="off" placeholder="Your name" aria-label="Your name">
   <input id="pw" type="password" inputmode="numeric" autocomplete="off" maxlength="32" aria-label="Password">
   <button id="go">Enter</button><div id="err" role="alert"></div>
 </div></div>
@@ -43,14 +45,14 @@ form{display:flex;gap:8px;padding:10px;border-top:1px solid var(--line)}
 </div>
 <script>
 const $=id=>document.getElementById(id);
-let token=null,me=0,ws=null,TTL=172800000,msgs=[],retry=0,authed=false;
+let token=null,me='',ws=null,TTL=172800000,msgs=[],retry=0,authed=false;
 try{token=localStorage.getItem('pc_token')}catch(e){}
 const fmt=ts=>new Date(ts).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
 
-async function login(pw){
+async function login(pw,name){
   $('err').textContent='';
   try{
-    const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pw,token})});
+    const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pw,name,token})});
     const d=await r.json();
     if(!r.ok){ if(token&&r.status!==429){token=null;try{localStorage.removeItem('pc_token')}catch(e){}} $('err').textContent=d.error||'Error'; return false; }
     token=d.token; try{localStorage.setItem('pc_token',token)}catch(e){}
@@ -80,6 +82,7 @@ function render(){
   const n=document.createElement('div');n.className='note';n.textContent='Messages are permanently deleted 48 hours after they are sent.';log.appendChild(n);
   for(const m of msgs){
     const d=document.createElement('div');d.className='m '+(m.from===me?'me':'them');
+    if(m.from!==me){const s=document.createElement('small');s.style.cssText='display:block;font-size:11px;opacity:.7;margin-bottom:2px';s.textContent=m.from;d.appendChild(s);}
     d.appendChild(document.createTextNode(m.text));
     const t=document.createElement('time');t.textContent=fmt(m.ts);d.appendChild(t);log.appendChild(d);
   }
@@ -87,9 +90,9 @@ function render(){
 }
 setInterval(()=>{if(authed){prune();render();}},60000);
 
-$('go').onclick=()=>login($('pw').value);
-$('pw').addEventListener('keydown',e=>{if(e.key==='Enter')login($('pw').value)});
+$('go').onclick=()=>login($('pw').value,$('nm').value);
+$('pw').addEventListener('keydown',e=>{if(e.key==='Enter')login($('pw').value,$('nm').value)});
 $('f').onsubmit=e=>{e.preventDefault();const t=$('txt').value.trim();if(!t||!ws||ws.readyState!==1)return;ws.send(JSON.stringify({type:'send',text:t}));$('txt').value='';};
 $('txt').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!/Mobi|Android/i.test(navigator.userAgent)){e.preventDefault();$('f').requestSubmit();}});
-if(token){ login(''); }  // returning device skips the password
+if(token){ login('',''); }  // returning device skips the password
 </script></body></html>
