@@ -1,4 +1,4 @@
-// Private two-person chat. Password + two-user limit enforced on the SERVER.
+// Private chat. Password enforced on the SERVER. Any number of devices can log in; identity = the name you enter.
 const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 
@@ -6,11 +6,16 @@ const PASSWORD = process.env.CHAT_PASSWORD || '0403';
 const RESET_KEY = process.env.RESET_KEY || '';           // optional: lets you free the two seats
 const TTL = 48 * 60 * 60 * 1000;                          // 48 hours
 const MAX_LEN = 2000;
+const MAX_DEVICES = 500;                                  // safety cap; oldest device tokens are dropped, nobody is ever blocked
 const DATA = process.env.DATA_FILE || path.join(__dirname, 'data.json');
 const PORT = process.env.PORT || 3000;
 
-let db = { users: [], messages: [] };                     // users: [{h: sha256(token)}]
+let db = { users: [], messages: [] };                     // users: [{h: sha256(token), name}] one entry per device
 try { db = JSON.parse(fs.readFileSync(DATA, 'utf8')); } catch {}
+// migrate old data (seat numbers -> names)
+db.users.forEach((u, i) => { if (!u.name) u.name = 'Person ' + (i + 1); });
+db.messages.forEach(m => { if (typeof m.from === 'number') m.from = 'Person ' + m.from; });
+const cleanName = n => String(n || '').replace(/\s+/g, ' ').trim().slice(0, 20);
 let saveT = null;
 const save = () => { clearTimeout(saveT); saveT = setTimeout(() => fs.writeFile(DATA, JSON.stringify(db), () => {}), 300); };
 const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex');
@@ -41,15 +46,18 @@ const server = http.createServer((req, res) => {
       const ip = ipOf(req), f = fails.get(ip) || { n: 0 };
       if (Date.now() < gUntil || f.n >= 5) return json(429, { error: 'Too many attempts. Try again in 15 minutes.' });
       const existing = userOf(b.token);
-      if (existing >= 0) return json(200, { token: b.token, slot: existing + 1 });   // returning device
+      if (existing >= 0) return json(200, { token: b.token, name: db.users[existing].name });   // returning device
       if (typeof b.password !== 'string' || !safeEq(b.password, PASSWORD)) {
         f.n++; fails.set(ip, f); if (++gFails >= 30) gUntil = Date.now() + 15 * 60 * 1000;
         return json(401, { error: 'Wrong password' });
       }
-      if (db.users.length >= 2) return json(403, { error: 'This chat already has its two people.' });
+      const name = cleanName(b.name);
+      if (!name) return json(400, { error: 'Please enter your name' });
       const token = crypto.randomBytes(32).toString('hex');
-      db.users.push({ h: sha(token) }); save();
-      json(200, { token, slot: db.users.length });
+      db.users.push({ h: sha(token), name });
+      if (db.users.length > MAX_DEVICES) db.users.shift();
+      save();
+      json(200, { token, name });
     });
     return;
   }
@@ -63,29 +71,29 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 });
 const send = (ws, o) => ws.readyState === 1 && ws.send(JSON.stringify(o));
-const broadcast = o => wss.clients.forEach(c => c.slot && send(c, o));
-const presence = () => broadcast({ type: 'presence', online: [...new Set([...wss.clients].filter(c => c.slot).map(c => c.slot))] });
+const broadcast = o => wss.clients.forEach(c => c.name && send(c, o));
+const presence = () => broadcast({ type: 'presence', online: [...new Set([...wss.clients].filter(c => c.name).map(c => c.name))] });
 
 wss.on('connection', ws => {
-  ws.slot = 0; ws.times = [];
-  const kill = setTimeout(() => { if (!ws.slot) ws.close(); }, 10000);           // must auth fast
+  ws.name = ''; ws.times = [];
+  const kill = setTimeout(() => { if (!ws.name) ws.close(); }, 10000);           // must auth fast
   ws.on('message', raw => {
     let m; try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m !== 'object') return;
-    if (!ws.slot) {
+    if (!ws.name) {
       const i = userOf(m.token); if (m.type !== 'auth' || i < 0) { send(ws, { type: 'denied' }); return ws.close(); }
-      clearTimeout(kill); ws.slot = i + 1;
-      send(ws, { type: 'ready', me: ws.slot, ttl: TTL, messages: live() }); return presence();
+      clearTimeout(kill); ws.name = db.users[i].name;
+      send(ws, { type: 'ready', me: ws.name, ttl: TTL, messages: live() }); return presence();
     }
     if (m.type === 'send' && typeof m.text === 'string') {                         // text only
       const text = m.text.trim().slice(0, MAX_LEN); if (!text) return;
       const now = Date.now(); ws.times = ws.times.filter(t => now - t < 10000);
       if (ws.times.length >= 15) return; ws.times.push(now);                       // flood limit
-      const msg = { id: crypto.randomBytes(6).toString('hex'), from: ws.slot, text, ts: now };
+      const msg = { id: crypto.randomBytes(6).toString('hex'), from: ws.name, text, ts: now };
       db.messages.push(msg); save(); broadcast({ type: 'msg', msg });
     }
   });
-  ws.on('close', () => { clearTimeout(kill); if (ws.slot) presence(); });
+  ws.on('close', () => { clearTimeout(kill); if (ws.name) presence(); });
 });
 
 // permanent deletion of anything older than 48h
